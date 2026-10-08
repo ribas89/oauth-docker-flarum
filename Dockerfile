@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-ARG FLARUM_VERSION=v1.8.19
+ARG FLARUM_VERSION=2.0.0-rc.8
 ARG ALPINE_VERSION=3.23
 
 FROM tianon/gosu:latest AS gosu
@@ -54,13 +54,30 @@ ENV S6_BEHAVIOUR_IF_STAGE2_FAILS="2"\
   PGID="1000"
 
 ARG FLARUM_VERSION
+
 RUN mkdir -p /opt/flarum \
-  && curl -sSL https://getcomposer.org/installer | php -- --install-dir=/usr/bin --filename=composer \
-  && COMPOSER_CACHE_DIR="/tmp" composer create-project flarum/flarum /opt/flarum --no-install \
-  && COMPOSER_CACHE_DIR="/tmp" COMPOSER_NO_BLOCKING=1 composer require --working-dir /opt/flarum flarum/core:${FLARUM_VERSION} \
+  && curl -sSL https://getcomposer.org/installer | php -- \
+        --install-dir=/usr/bin \
+        --filename=composer \
+  && COMPOSER_CACHE_DIR="/tmp" composer create-project \
+        "flarum/flarum:${FLARUM_VERSION}" \
+        /opt/flarum \
+        --stability=beta \
+        --prefer-dist \
+        --no-interaction \
+  && COMPOSER_CACHE_DIR="/tmp" composer require \
+        --working-dir=/opt/flarum \
+        "fof/webhooks:2.0.0-beta.3" \
+        "fof/oauth:2.0.0-rc.1" \
+        "luzzardik/flarum-ext-oauth-generic:2.0.3" \
+        "luzzardik/flarum-third-party-login-only:2.0.10" \
+        "u0-ani-nya/ani-nya_i18n:1.3.5-beta" \
+        --with-all-dependencies \
+        --prefer-dist \
+        --no-interaction \
   && composer clear-cache \
   && addgroup -g ${PGID} flarum \
-  && adduser -D -h /opt/flarum -u ${PUID} -G flarum -s /bin/sh -D flarum \
+  && adduser -D -h /opt/flarum -u ${PUID} -G flarum -s /bin/sh flarum \
   && chown -R flarum:flarum /opt/flarum \
   && rm -rf /root/.composer /tmp/*
 
