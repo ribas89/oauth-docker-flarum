@@ -72,6 +72,8 @@ RUN mkdir -p /opt/flarum \
         "luzzardik/flarum-ext-oauth-generic:2.0.3" \
         "luzzardik/flarum-third-party-login-only:2.0.10" \
         "u0-ani-nya/ani-nya_i18n:1.3.5-beta" \
+        "flarum-lang/brazilian:2.0.4" \
+        "flarum-lang/spanish:2.0.1" \
         --with-all-dependencies \
         --prefer-dist \
         --no-interaction \
