@@ -1,12 +1,17 @@
 # syntax=docker/dockerfile:1
 
-ARG FLARUM_VERSION=2.0.0-rc.8
 ARG ALPINE_VERSION=3.23
 
 FROM tianon/gosu:latest AS gosu
 
 FROM crazymax/alpine-s6:${ALPINE_VERSION}-2.2.0.3
+
 COPY --from=gosu /gosu /usr/local/bin/
+
+# =====================================================
+# Alpine packages and PHP 8.4
+# =====================================================
+
 RUN apk --update --no-cache add \
     bash \
     curl \
@@ -48,45 +53,305 @@ RUN apk --update --no-cache add \
     tzdata \
   && rm -rf /tmp/* /var/www/*
 
-ENV S6_BEHAVIOUR_IF_STAGE2_FAILS="2"\
-  TZ="UTC" \
-  PUID="1000" \
-  PGID="1000"
+# =====================================================
+# Environment
+# =====================================================
 
-ARG FLARUM_VERSION
+ENV S6_BEHAVIOUR_IF_STAGE2_FAILS="2" \
+    TZ="UTC" \
+    PUID="1000" \
+    PGID="1000" \
+    COMPOSER_NO_INTERACTION="1"
 
-RUN mkdir -p /opt/flarum \
-  && curl -sSL https://getcomposer.org/installer | php -- \
+# =====================================================
+# Install Composer (original method)
+# =====================================================
+
+RUN curl -sSL https://getcomposer.org/installer | php -- \
         --install-dir=/usr/bin \
-        --filename=composer \
-  && COMPOSER_CACHE_DIR="/tmp" composer create-project \
-        "flarum/flarum:${FLARUM_VERSION}" \
-        /opt/flarum \
-        --stability=beta \
-        --prefer-dist \
-        --no-interaction \
-  && COMPOSER_CACHE_DIR="/tmp" composer require \
-        --working-dir=/opt/flarum \
-        "fof/webhooks:2.0.0-beta.3" \
-        "fof/oauth:2.0.0-rc.1" \
-        "luzzardik/flarum-ext-oauth-generic:2.0.3" \
-        "luzzardik/flarum-third-party-login-only:2.0.10" \
-        "u0-ani-nya/ani-nya_i18n:1.3.5-beta" \
-        "flarum-lang/brazilian:2.0.4" \
-        "flarum-lang/spanish:2.0.1" \
-        --with-all-dependencies \
-        --prefer-dist \
-        --no-interaction \
-  && composer clear-cache \
-  && addgroup -g ${PGID} flarum \
-  && adduser -D -h /opt/flarum -u ${PUID} -G flarum -s /bin/sh flarum \
-  && chown -R flarum:flarum /opt/flarum \
-  && rm -rf /root/.composer /tmp/*
+        --filename=composer
+
+# =====================================================
+# Local Flarum
+# =====================================================
+
+COPY repos/flarum/ /opt/flarum/
+
+# =====================================================
+# Restore standard Flarum public directory
+# =====================================================
+
+RUN <<'SH'
+set -eu
+
+cd /opt/flarum
+
+test -f index.php
+test -f site.php
+test -d assets
+
+mkdir -p public
+
+mv index.php public/index.php
+mv assets public/assets
+
+# Move public web server files when present.
+
+for file in .htaccess web.config favicon.ico robots.txt; do
+    if [ -f "$file" ]; then
+        mv "$file" public/
+    fi
+done
+
+# Restore Flarum's original bootstrap path.
+
+sed -i \
+    "s|require './site.php'|require '../site.php'|" \
+    public/index.php
+
+# Restore Flarum's original public path.
+
+sed -i \
+    "s|'public' => __DIR__,|'public' => __DIR__.'/public',|" \
+    site.php
+
+# Validate configuration.
+
+grep -Fq "require '../site.php'" public/index.php
+grep -Fq "'public' => __DIR__.'/public'," site.php
+
+test -d public/assets
+
+SH
+
+# =====================================================
+# Local extensions
+# =====================================================
+
+COPY repos/extensions/ /opt/local-extensions/
+
+# =====================================================
+# User and permissions
+# =====================================================
+
+RUN addgroup -g ${PGID} flarum \
+  && adduser -D -h /opt/flarum \
+       -u ${PUID} -G flarum -s /bin/sh flarum \
+  && chown -R flarum:flarum \
+       /opt/flarum \
+       /opt/local-extensions
+
+# =====================================================
+# Register local extensions dynamically
+# =====================================================
+
+RUN <<'SH'
+set -eu
+
+cd /opt/flarum
+
+# Validate the restored Flarum structure.
+
+test -f public/index.php
+test -f site.php
+test -d public/assets
+test -f composer.json
+test -f composer.lock
+test -f vendor/autoload.php
+
+gosu flarum php <<'PHP'
+<?php
+
+$rootFile = '/opt/flarum/composer.json';
+
+$root = json_decode(
+    file_get_contents($rootFile),
+    true,
+    512,
+    JSON_THROW_ON_ERROR
+);
+
+# =====================================================
+# Discover local extensions
+# =====================================================
+
+$manifests = glob(
+    '/opt/local-extensions/*/*/composer.json'
+) ?: [];
+
+sort($manifests);
+
+if (!$manifests) {
+    throw new RuntimeException(
+        'No local extensions found'
+    );
+}
+
+$local = [];
+
+foreach ($manifests as $file) {
+
+    $extension = json_decode(
+        file_get_contents($file),
+        true,
+        512,
+        JSON_THROW_ON_ERROR
+    );
+
+    $name = $extension['name'] ?? '';
+
+    if (!$name) {
+        throw new RuntimeException(
+            "Missing package name: $file"
+        );
+    }
+
+    if (isset($local[$name])) {
+        throw new RuntimeException(
+            "Duplicate local package: $name"
+        );
+    }
+
+    $local[$name] = [
+        'file' => $file,
+        'data' => $extension
+    ];
+
+    echo "Local extension: $name\n";
+}
+
+# =====================================================
+# Ignore version constraints between local extensions
+# =====================================================
+
+foreach ($local as $name => $package) {
+
+    $extension = $package['data'];
+
+    foreach ($extension['require'] ?? [] as $dependency => $constraint) {
+
+        if (isset($local[$dependency])) {
+
+            echo "Local dependency: $name -> $dependency\n";
+
+            # Accept any version of another local extension.
+            # External PHP dependency constraints remain unchanged.
+
+            $extension['require'][$dependency] = '*';
+        }
+    }
+
+    # Modify only the copied extension metadata.
+    # Original host files remain unchanged.
+
+    if ($extension !== $package['data']) {
+        file_put_contents(
+            $package['file'],
+            json_encode(
+                $extension,
+                JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES
+            ) . "\n"
+        );
+    }
+
+    # Accept any version/stability of local packages.
+    # No hardcoded extension versions.
+
+    $root['require'][$name] = '@dev';
+}
+
+# =====================================================
+# Composer repositories
+# =====================================================
+
+# Local extensions take priority over Packagist.
+# Packagist remains enabled for external PHP libraries.
+
+$root['repositories'] = [
+    [
+        'type' => 'path',
+        'url' => '/opt/local-extensions/*/*',
+        'canonical' => true,
+        'options' => [
+            'symlink' => true,
+            'reference' => 'config'
+        ]
+    ]
+];
+
+ksort($root['require']);
+
+file_put_contents(
+    $rootFile,
+    json_encode(
+        $root,
+        JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES
+    ) . "\n"
+);
+
+file_put_contents(
+    '/tmp/local-extensions.txt',
+    implode("\n", array_keys($local)) . "\n"
+);
+
+PHP
+
+# =====================================================
+# Install local extensions and missing dependencies
+# =====================================================
+
+set --
+
+while IFS= read -r package; do
+    set -- "$@" "$package"
+done < /tmp/local-extensions.txt
+
+gosu flarum composer update "$@" \
+    --with-dependencies \
+    --minimal-changes \
+    --no-dev \
+    --no-scripts \
+    --no-plugins \
+    --no-interaction \
+    --no-progress \
+    --prefer-dist
+
+# =====================================================
+# Regenerate Composer autoload
+# =====================================================
+
+gosu flarum composer dump-autoload \
+    --no-dev \
+    --no-scripts \
+    --no-plugins \
+    --optimize
+
+# =====================================================
+# Verify PHP dependencies
+# =====================================================
+
+gosu flarum composer check-platform-reqs --no-dev
+
+# =====================================================
+# Cleanup
+# =====================================================
+
+gosu flarum composer clear-cache
+
+rm -f /tmp/local-extensions.txt
+
+SH
+
+# =====================================================
+# Original runtime configuration
+# =====================================================
 
 COPY rootfs /
 
 EXPOSE 8000
+
 WORKDIR /opt/flarum
+
 VOLUME [ "/data" ]
 
 ENTRYPOINT [ "/init" ]
