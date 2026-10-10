@@ -13,6 +13,7 @@ namespace blt950\OauthGeneric;
 
 use Flarum\Extend;
 use FoF\OAuth\Extend as OAuthExtend;
+use FoF\OAuth\Events\OAuthLoginSuccessful;
 
 return [
     (new Extend\Frontend('forum'))
@@ -22,6 +23,10 @@ return [
         ->js(__DIR__.'/js/dist/admin.js'),
 
     new Extend\Locales(__DIR__.'/locale'),
+
+    // Re-sync Authentik/Steam display name and avatar after each Generic OAuth login.
+    (new Extend\Event())
+        ->listen(OAuthLoginSuccessful::class, Listeners\SyncProfileOnOAuthLogin::class),
 
     (new OAuthExtend\RegisterProvider(Providers\Generic::class)),
 ];
