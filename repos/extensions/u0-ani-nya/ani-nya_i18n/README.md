@@ -20,13 +20,13 @@ translation caching to reduce API usage.
 
 ## Features
 
-- **Auto-translate posts** — posts are translated
-- **mutiple translation engines** — choose the one that fits your needs, Google, yandex, Baidu, Deepl, LLM (Openai form) is okay.
-- **Multi-language support** — auto-detects target language from user's forum locale
-- **Homepage title translation** — discussion list titles are translated
-- **Shoutbox translation** — third-party shoutbox widget messages are translated
-- **User profile page** — posts on user profiles are translated
-- **Original text preserved** — translated content shown with original text below
+- **Auto-translate posts** - posts are translated
+- **mutiple translation engines** - choose the one that fits your needs, Google, yandex, Baidu, Deepl, LLM (Openai form) is okay.
+- **Multi-language support** - translates on demand into the viewing user's selected forum locale
+- **Homepage title translation** - discussion list titles are translated
+- **Shoutbox translation** - third-party shoutbox widget messages are translated
+- **User profile page** - posts on user profiles are translated
+- **Original text preserved** - translated content shown with original text below
 
 ## Supported Engines
 
@@ -64,7 +64,7 @@ Then enable the extension in the Flarum admin dashboard.
 4. Fill in the API key / credentials for the selected engine
 5. Save settings
 
-Target language is **auto-detected** from each user's language preference (forum language dropdown).
+Target language for on-demand translations is taken from the viewing user's selected forum locale. The admin **Fill Missing Translations** action enumerates every locale registered with Flarum and always includes English (`en`). For the language packs supplied with this patch, Flarum registers Brazilian Portuguese as `pt-BR` and Spanish as `es`.
 
 ## Engine Setup Guides
 
@@ -103,18 +103,24 @@ Target language is **auto-detected** from each user's language preference (forum
 - **URL**: Default `https://libretranslate.com` (public instance)
 - Change URL for self-hosted instances
 - **API Key**: Optional for public instance, may be required for self-hosted
+- When used for formatted Flarum posts, the adapter splits content around Flarum `{I<number>}` renderer markers and sends only prose fragments as JSON batches. Markers, markup, code, links, commands, and line breaks are reconstructed locally and are never delegated to the translation model.
+- When OpenAI is selected as the primary provider, a configured LibreTranslate URL is used automatically for eligible transient OpenAI failures (including HTTP 429 and 5xx).
 
 ## How It Works
 
-1. **Translation is triggered** when:
-   - A new discussion is created (auto-translate)
-   - A user views a discussion page
-   - A user views a profile page with posts
-   - Homepage is loaded (title translation)
+1. **Translation is triggered on demand** when:
+   - A user opens a discussion (title and comment posts)
+   - A discussion appears in a list (title only)
+   - A user views a profile page with embedded posts
+   - A shoutbox message is displayed
+
+   Guests can generate translations when **Allow Guest On-Demand Translation** is enabled. Otherwise, guests receive cached translations only.
 
 2. **Translations are cached** in the `i18n_translations` database table
    - Repeated views don't consume API quota
+   - Cache keys are per discussion/post and target locale
    - Post edits trigger re-translation automatically
+   - The admin fill action processes small batches and reports provider errors instead of counting failed requests as successful
 
 3. **Frontend rendering**:
    - Discussion pages: VDOM injection (Mithril native)
@@ -138,7 +144,7 @@ php flarum i18n:translate --lang={lang_code}
 
 This project uses a **dual license**:
 
-- **Non-commercial use**: [AGPL-3.0](LICENSE) — Free for personal projects, education, and open source. Modifications must be open-sourced.
+- **Non-commercial use**: [AGPL-3.0](LICENSE) - Free for personal projects, education, and open source. Modifications must be open-sourced.
 - **Commercial use**: Requires a paid license. Contact mark#mail.ani-nya.com (replace # for @ ) for details.
 
 See [LICENSE](LICENSE) for full terms.
@@ -151,3 +157,12 @@ If you find this extension useful, consider supporting its development:
 - looking for my forum [f.ani-nya.com](https://f.ani-nya.com)（ACGN related）
 - or donate to charity organizations
 
+
+
+## Database-cached interface labels
+
+The forum-facing labels `Translating...`, `Translated content`, and `Original` are
+translated into the active forum locale and cached in the `i18n_ui_labels` database
+table. On the first visit, visitors see English while a background request warms
+the cache. On the next visit, the translated labels are loaded from the database.
+The admin settings panel remains English-only.

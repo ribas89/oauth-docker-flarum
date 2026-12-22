@@ -2,8 +2,11 @@
 
 namespace aniNya\I18n\Service\Engine;
 
+use aniNya\I18n\Service\LanguageNames;
+
 use Flarum\Settings\SettingsRepositoryInterface;
 use GuzzleHttp\Client;
+use Throwable;
 
 class FreeGoogleTranslate implements EngineInterface
 {
@@ -13,19 +16,21 @@ class FreeGoogleTranslate implements EngineInterface
     {
         $this->client = new Client([
             'timeout' => 30,
+            'connect_timeout' => 10,
         ]);
     }
 
     public function translate(string $text, string $targetLang, string $sourceLang = 'auto'): ?string
     {
         try {
-            $sl = $sourceLang === 'auto' ? 'auto' : $sourceLang;
+            $source = $sourceLang === 'auto' ? 'auto' : LanguageNames::googleCode($sourceLang);
+            $target = LanguageNames::googleCode($targetLang);
 
             $response = $this->client->get('https://translate.googleapis.com/translate_a/single', [
                 'query' => [
                     'client' => 'gtx',
-                    'sl' => $sl,
-                    'tl' => $targetLang,
+                    'sl' => $source,
+                    'tl' => $target,
                     'dt' => 't',
                     'q' => $text,
                 ],
@@ -34,8 +39,9 @@ class FreeGoogleTranslate implements EngineInterface
             $body = json_decode((string) $response->getBody(), true);
 
             if (!is_array($body) || empty($body[0])) {
-                return null;
+                throw new \RuntimeException('Google returned an empty or invalid response.');
             }
+
 
             $translated = '';
             foreach ($body[0] as $segment) {
@@ -44,11 +50,16 @@ class FreeGoogleTranslate implements EngineInterface
                 }
             }
 
-            return !empty($translated) ? $translated : null;
-        } catch (\Throwable $e) {
-            return null;
+            if (trim($translated) === '') {
+                throw new \RuntimeException('Google returned an empty translation.');
+            }
+
+            return $translated;
+        } catch (Throwable $e) {
+            throw EngineException::wrap('Free Google Translate', $e);
         }
     }
+
 
     public function getName(): string
     {

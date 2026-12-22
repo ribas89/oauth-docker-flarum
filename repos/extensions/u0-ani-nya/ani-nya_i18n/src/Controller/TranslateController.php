@@ -5,185 +5,214 @@ namespace aniNya\I18n\Controller;
 use Flarum\Http\RequestUtil;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
+use aniNya\I18n\Service\ContentProtector;
 use aniNya\I18n\Service\TranslationService;
 use aniNya\I18n\Models\I18nTranslation;
 use Flarum\Discussion\Discussion;
 use Flarum\Settings\SettingsRepositoryInterface;
+use Throwable;
 
 class TranslateController implements RequestHandlerInterface
 {
+    private const DEFAULT_POST_BATCH_SIZE = 1;
+    private const MAX_POST_BATCH_SIZE = 1;
+
     public function handle(ServerRequestInterface $request): \Psr\Http\Message\ResponseInterface
     {
         try {
             $actor = RequestUtil::getActor($request);
             $body = json_decode((string) $request->getBody(), true) ?? [];
+            $attributes = $body['data']['attributes'] ?? [];
             $settings = app(SettingsRepositoryInterface::class);
             $isGuest = $actor->isGuest();
 
-            $rawText = $body['raw_text']
-                ?? $body['data']['attributes']['raw_text']
-                ?? null;
+            $targetLang = (string) (
+                $body['target_lang']
+                ?? $attributes['target_lang']
+                ?? $settings->get('default_locale', 'en')
+            );
 
-            $targetLang = $body['target_lang']
-                ?? $body['data']['attributes']['target_lang']
-                ?? $settings->get('ani-nya-i18n.target_lang', 'zh-Hans');
+            $autoTranslate = (bool) $settings->get('ani-nya-i18n.auto_translate', true);
+            $guestTranslate = (bool) $settings->get('ani-nya-i18n.guest_translate', true);
+            $mayGenerate = $autoTranslate && (!$isGuest || $guestTranslate);
 
-            if ($rawText) {
-                if ($isGuest) {
-                    $cached = I18nTranslation::where('field', 'raw')
-                        ->where('target_lang', $targetLang)
-                        ->where('source_text', $rawText)
-                        ->first();
-                    $translated = $cached?->translated_text ?? $rawText;
-                } else {
-                    $translator = app(TranslationService::class);
-                    $result = $translator->translate(
-                        discussionId: -1,
-                        field: 'raw',
-                        text: $rawText,
-                        targetLang: $targetLang
-                    );
-                    $translated = $result?->translated_text ?? $rawText;
+            $rawText = $body['raw_text'] ?? $attributes['raw_text'] ?? null;
+
+            if (is_string($rawText) && trim($rawText) !== '') {
+                if (!$mayGenerate) {
+                    return $this->rawTextResponse($rawText);
                 }
 
-                return new \Laminas\Diactoros\Response\JsonResponse([
-                    'data' => [
-                        'type' => 'i18n-translations',
-                        'id' => '0',
-                        'attributes' => [
-                            'translated_text' => $translated,
-                        ],
-                    ],
-                ]);
+                $translated = app(TranslationService::class)->translateText(
+                    $rawText,
+                    $targetLang
+                );
+
+                return $this->rawTextResponse($translated ?? $rawText);
             }
 
-            $discussionId = $body['discussion_id']
-                ?? $body['data']['attributes']['discussion_id']
-                ?? null;
+            $discussionId = (int) (
+                $body['discussion_id']
+                ?? $attributes['discussion_id']
+                ?? 0
+            );
 
-            if (! $discussionId) {
+            if ($discussionId < 1) {
                 return new \Laminas\Diactoros\Response\JsonResponse(
                     ['error' => 'discussion_id required'], 422
                 );
             }
 
             $discussion = Discussion::find($discussionId);
-            if (! $discussion) {
+            if (!$discussion) {
                 return new \Laminas\Diactoros\Response\JsonResponse(
                     ['error' => 'Discussion not found'], 404
                 );
             }
 
-            $targetLang = $body['target_lang']
-                ?? $body['data']['attributes']['target_lang']
-                ?? $discussion->user?->locale
-                ?? $settings->get('ani-nya-i18n.target_lang', 'zh-Hans');
+            $titleOnly = filter_var(
+                $body['title_only'] ?? $attributes['title_only'] ?? false,
+                FILTER_VALIDATE_BOOLEAN
+            );
 
-            if ($isGuest) {
-                $posts = $discussion->posts()->where('type', 'comment')->orderBy('number')->get();
-                $postMap = [];
-                foreach ($posts as $post) {
-                    $postMap[$post->id] = $post;
+            $postOffset = max(0, (int) (
+                $body['post_offset'] ?? $attributes['post_offset'] ?? 0
+            ));
+            $postLimit = min(
+                self::MAX_POST_BATCH_SIZE,
+                max(1, (int) (
+                    $body['post_limit'] ?? $attributes['post_limit'] ?? self::DEFAULT_POST_BATCH_SIZE
+                ))
+            );
+
+            $postsQuery = $discussion->posts()->where('type', 'comment');
+            $commentPostIds = $titleOnly
+                ? array_map('strval', (clone $postsQuery)->orderBy('number')->pluck('id')->all())
+                : [];
+            $totalPosts = $titleOnly ? 0 : (clone $postsQuery)->count();
+            $postsChunk = $titleOnly
+                ? collect()
+                : $postsQuery->orderBy('number')->skip($postOffset)->take($postLimit)->get();
+            $nextPostOffset = $postOffset + $postsChunk->count();
+            $hasMorePosts = !$titleOnly && $nextPostOffset < $totalPosts;
+
+            $shouldProcessTitle = $titleOnly;
+            $errors = [];
+
+            if ($mayGenerate) {
+                $translator = app(TranslationService::class);
+
+                if ($shouldProcessTitle) {
+                    try {
+                        $translator->translate(
+                            discussionId: $discussion->id,
+                            field: 'title',
+                            text: (string) $discussion->title,
+                            targetLang: $targetLang
+                        );
+                    } catch (Throwable $e) {
+                        $errors[] = [
+                            'field' => 'title',
+                            'target_lang' => $targetLang,
+                            'message' => $e->getMessage(),
+                        ];
+
+                        error_log(
+                            '[ani-nya-i18n] On-demand title translation failed for discussion '
+                            . $discussion->id . ': ' . $e->getMessage()
+                        );
+                    }
                 }
 
-                $cachedTranslations = I18nTranslation::where('discussion_id', $discussionId)
-                    ->where('target_lang', $targetLang)
-                    ->get();
+                foreach ($postsChunk as $post) {
+                    $rawContent = (string) ($post->formatContent($request) ?? '');
+                    if (trim($rawContent) === '') {
+                        continue;
+                    }
 
-                $translations = [];
-                foreach ($cachedTranslations as $cached) {
-                    $translatedText = $cached->translated_text;
+                    if (!ContentProtector::hasTranslatableText($rawContent)) {
+                        continue;
+                    }
 
-                    if (str_starts_with($cached->field, 'post_')) {
-                        $postId = (int) substr($cached->field, 5);
-                        $post = $postMap[$postId] ?? null;
-                        if ($post) {
-                            $rawContent = $post->formatContent($request) ?? '';
-                            [, $protected] = $this->extractProtected($rawContent);
-                            $translatedText = $this->restoreProtected($translatedText, $protected);
-                        }
+                    try {
+                        $translator->translate(
+                            discussionId: $discussion->id,
+                            field: 'post_' . $post->id,
+                            text: $rawContent,
+                            targetLang: $targetLang
+                        );
+                    } catch (Throwable $e) {
+                        $errors[] = [
+                            'field' => 'post_' . $post->id,
+                            'target_lang' => $targetLang,
+                            'message' => $e->getMessage(),
+                        ];
+
+                        error_log(
+                            '[ani-nya-i18n] On-demand post translation failed for discussion '
+                            . $discussion->id . ', post ' . $post->id . ': ' . $e->getMessage()
+                        );
+                    }
+                }
+            }
+
+            $postsById = [];
+            foreach ($postsChunk as $post) {
+                $postsById[(int) $post->id] = $post;
+            }
+
+            $cachedTranslations = I18nTranslation::where('discussion_id', $discussionId)
+                ->where('target_lang', $targetLang)
+                ->get();
+
+            $translations = [];
+
+            foreach ($cachedTranslations as $cached) {
+                // Repair old rows that contain the AI metadata JSON envelope
+                // before exposing their text to the browser.
+                $cached->normalizeLegacyTranslationPayload();
+
+                if ($cached->field === 'title') {
+                    if (!$shouldProcessTitle || $cached->source_text !== (string) $discussion->title) {
+                        continue;
                     }
 
                     $translations[] = [
-                        'field'           => $cached->field,
-                        'post_id'         => str_starts_with($cached->field, 'post_')
-                            ? (int) substr($cached->field, 5)
-                            : null,
-                        'source_lang'     => $cached->source_lang,
-                        'target_lang'     => $cached->target_lang,
-                        'source_text'     => $cached->source_text,
-                        'translated_text' => $translatedText,
+                        'field' => 'title',
+                        'post_id' => null,
+                        'target_lang' => $cached->target_lang,
+                        'source_text' => $cached->source_text,
+                        'translated_text' => $cached->translated_text,
                     ];
+
+                    continue;
                 }
 
-                return new \Laminas\Diactoros\Response\JsonResponse([
-                    'data' => [
-                        'type' => 'i18n-translations',
-                        'id' => (string) $discussionId,
-                        'attributes' => [
-                            'target_lang' => $targetLang,
-                            'translations' => $translations,
-                        ],
-                    ],
-                ]);
-            }
+                if (!str_starts_with($cached->field, 'post_')) {
+                    continue;
+                }
 
-            $translator = app(TranslationService::class);
-            $translations = [];
+                $postId = (int) substr($cached->field, 5);
+                $post = $postsById[$postId] ?? null;
+                if (!$post) {
+                    continue;
+                }
 
-            // 翻译标题
-            $titleResult = $translator->translate(
-                discussionId: $discussion->id,
-                field: 'title',
-                text: $discussion->title,
-                targetLang: $targetLang
-            );
-            if ($titleResult) {
+                $rawContent = (string) ($post->formatContent($request) ?? '');
+                // source_text stores the exact original formatted content. This
+                // also invalidates rows written by older builds that stored
+                // provider placeholder tokens instead.
+                if ($cached->source_text !== $rawContent) {
+                    continue;
+                }
+
                 $translations[] = [
-                    'field' => 'title',
-                    'post_id' => null,
-                    'source_lang' => $titleResult->source_lang,
-                    'target_lang' => $titleResult->target_lang,
-                    'source_text' => $titleResult->source_text,
-                    'translated_text' => $titleResult->translated_text,
+                    'field' => $cached->field,
+                    'post_id' => $postId,
+                    'target_lang' => $cached->target_lang,
+                    'source_text' => $rawContent,
+                    'translated_text' => $cached->translated_text,
                 ];
-            }
-
-            // 翻译所有帖子
-            $posts = $discussion->posts()->where('type', 'comment')->orderBy('number')->get();
-            foreach ($posts as $post) {
-                $rawContent = $post->formatContent($request) ?? '';
-                if (empty($rawContent)) continue;
-
-                [$plainText, $protected] = $this->extractProtected($rawContent);
-
-                if (empty(trim($plainText))) continue;
-
-                $checkText = preg_replace('/\{I\d+\}/', '', $plainText);
-                if (empty(trim($checkText))) continue;
-
-                $contentResult = $translator->translate(
-                    discussionId: $discussion->id,
-                    field: 'post_' . $post->id,
-                    text: $plainText,
-                    targetLang: $targetLang
-                );
-
-                if ($contentResult) {
-                    $translatedHtml = $this->restoreProtected(
-                        $contentResult->translated_text,
-                        $protected
-                    );
-
-                    $translations[] = [
-                        'field' => 'content',
-                        'post_id' => $post->id,
-                        'source_lang' => $contentResult->source_lang,
-                        'target_lang' => $contentResult->target_lang,
-                        'source_text' => $rawContent,
-                        'translated_text' => $translatedHtml,
-                    ];
-                }
             }
 
             return new \Laminas\Diactoros\Response\JsonResponse([
@@ -193,63 +222,40 @@ class TranslateController implements RequestHandlerInterface
                     'attributes' => [
                         'target_lang' => $targetLang,
                         'translations' => $translations,
+                        'errors' => $errors,
+                        'generated' => $mayGenerate,
+                        'title_only' => $titleOnly,
+                        'total_posts' => $totalPosts,
+                        'comment_post_ids' => $commentPostIds,
+                        'post_offset' => $postOffset,
+                        'next_post_offset' => $nextPostOffset,
+                        'has_more_posts' => $hasMorePosts,
                     ],
                 ],
             ]);
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
+            error_log('[ani-nya-i18n] Translate request failed: ' . $e->getMessage());
+
             return new \Laminas\Diactoros\Response\JsonResponse(
-                ['error' => $e->getMessage()], 500
+                [
+                    'error' => 'Translation request failed',
+                    'message' => $e->getMessage(),
+                ],
+                500
             );
         }
     }
 
-    /**
-     * 提取受保护的内容（BBCode、HTML标签），用占位符替换
-     */
-    private function extractProtected(string $html): array
+    private function rawTextResponse(string $translated): \Psr\Http\Message\ResponseInterface
     {
-        $protected = [];
-        $index = 0;
-
-        // BBCode [...]
-        $text = preg_replace_callback('/\[[^\]]+\]/u', function ($matches) use (&$protected, &$index) {
-            $id = '{I' . $index . '}';
-            $protected[$id] = $matches[0];
-            $index++;
-            return $id;
-        }, $html);
-
-        // <a> 链接/提及（整体替换，包括内容）
-        $text = preg_replace_callback('/<a\b[^>]*>.*?<\/a>/us', function ($matches) use (&$protected, &$index) {
-            $id = '{I' . $index . '}';
-            $protected[$id] = $matches[0];
-            $index++;
-            return $id;
-        }, $text);
-
-        // 其他 HTML 标签（只替换标签本身，保留内容）
-        $text = preg_replace_callback('/<[^>]+>/u', function ($matches) use (&$protected, &$index) {
-            $id = '{I' . $index . '}';
-            $protected[$id] = $matches[0];
-            $index++;
-            return $id;
-        }, $text);
-
-        // 清理多余空白
-        $text = preg_replace('/\s+/u', ' ', $text);
-        $text = trim($text);
-
-        return [$text, $protected];
-    }
-
-    /**
-     * 还原受保护的内容
-     */
-    private function restoreProtected(string $translated, array $protected): string
-    {
-        foreach ($protected as $placeholder => $original) {
-            $translated = str_replace($placeholder, $original, $translated);
-        }
-        return $translated;
+        return new \Laminas\Diactoros\Response\JsonResponse([
+            'data' => [
+                'type' => 'i18n-translations',
+                'id' => '0',
+                'attributes' => [
+                    'translated_text' => $translated,
+                ],
+            ],
+        ]);
     }
 }

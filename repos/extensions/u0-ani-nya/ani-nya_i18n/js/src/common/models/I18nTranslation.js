@@ -7,9 +7,6 @@ export default class TranslationRecord extends Model {
   field() {
     return Model.attribute('field').call(this);
   }
-  sourceLang() {
-    return Model.attribute('source_lang').call(this);
-  }
   targetLang() {
     return Model.attribute('target_lang').call(this);
   }

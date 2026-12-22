@@ -11,3 +11,5 @@ ani-nya-i18n:
   forum:
     translated_label: "翻译"
     original_label: "原文"
+    translating_label: "正在翻译"
+    translated_notice: "内容已翻译 — 原文见下方"

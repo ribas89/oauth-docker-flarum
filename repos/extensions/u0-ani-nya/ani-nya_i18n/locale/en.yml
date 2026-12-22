@@ -8,6 +8,3 @@ ani-nya-i18n:
       openai_key_label: "OpenAI API Key"
       openai_model_label: "OpenAI Model"
       openai_base_url_label: "OpenAI Base URL"
-  forum:
-    translated_label: "Translation"
-    original_label: "Original"

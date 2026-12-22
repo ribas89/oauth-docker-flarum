@@ -1,7 +1,6 @@
 <?php
 
 use Flarum\Extend;
-use aniNya\I18n\Listener\TranslateDiscussion;
 use aniNya\I18n\Console\TranslateCommand;
 use aniNya\I18n\Models\I18nTranslation;
 use Illuminate\Database\Schema\Blueprint;
@@ -12,7 +11,6 @@ if (! $schema->hasTable('i18n_translations')) {
         $table->id();
         $table->unsignedBigInteger('discussion_id');
         $table->string('field');
-        $table->string('source_lang', 10)->nullable();
         $table->string('target_lang', 10);
         $table->text('source_text');
         $table->text('translated_text');
@@ -25,6 +23,37 @@ if (! $schema->hasTable('i18n_translations')) {
               ->onDelete('cascade');
         $table->unique(['discussion_id', 'field', 'target_lang']);
     });
+}
+
+// UI labels are cached independently from discussion translations because they
+// are shared by the whole forum and do not belong to a discussion.
+if (! $schema->hasTable('i18n_ui_labels')) {
+    $schema->create('i18n_ui_labels', function (Blueprint $table) {
+        $table->id();
+        $table->string('label_key', 64);
+        $table->string('target_lang', 10);
+        $table->string('source_text', 255);
+        $table->string('translated_text', 255);
+        $table->timestamps();
+        $table->unique(['label_key', 'target_lang']);
+    });
+}
+
+// source_lang was used only for the old "translated from {language}" label.
+// It is no longer part of the translation model or API, so remove it from
+// existing installations as well as omitting it from newly created tables.
+if ($schema->hasTable('i18n_translations') && $schema->hasColumn('i18n_translations', 'source_lang')) {
+    try {
+        $schema->table('i18n_translations', function (Blueprint $table) {
+            $table->dropColumn('source_lang');
+        });
+    } catch (\Throwable $e) {
+        // Two PHP workers can bootstrap at the same time after deployment.
+        // If another worker already dropped the column, this is a harmless race.
+        if ($schema->hasColumn('i18n_translations', 'source_lang')) {
+            throw $e;
+        }
+    }
 }
 
 return [
@@ -45,9 +74,6 @@ return [
             return $modelClass->hasMany(I18nTranslation::class);
         }),
 
-    (new Extend\Event())
-        ->listen('Flarum\Discussion\Event\Created', TranslateDiscussion::class),
-
     (new Extend\Settings())
         ->default('ani-nya-i18n.engine', 'openai')
         ->default('ani-nya-i18n.target_lang', 'zh-Hans')
@@ -56,7 +82,7 @@ return [
         ->default('ani-nya-i18n.openai_key', '')
         ->default('ani-nya-i18n.openai_model', 'gpt-4o-mini')
         ->default('ani-nya-i18n.openai_base_url', 'https://api.openai.com/v1')
-        ->default('ani-nya-i18n.openai_prompt', "Translate the following text to {target_lang}.\n\nRules:\n1. Preserve all formatting (markdown, links, code blocks, line breaks)\n2. Keep URLs, code, and technical identifiers unchanged\n3. Output ONLY the translation, no explanations\n4. If already in target language, return unchanged\n\nText:\n{text}")
+        ->default('ani-nya-i18n.openai_prompt', "Translate the following text into {target_lang}.\n\nRules:\n1. Translate into the exact requested language.\n2. Preserve all formatting, Markdown, HTML/BBCode placeholders, links, code blocks and line breaks.\n3. Keep URLs, names and technical identifiers unchanged.\n4. Output only the translation, without explanations.\n5. If the text is already in the target language, return it unchanged.\n\nText:\n{text}")
         ->default('ani-nya-i18n.google_key', '')
         ->default('ani-nya-i18n.deepl_key', '')
         ->default('ani-nya-i18n.baidu_appid', '')
@@ -77,6 +103,7 @@ return [
 
     (new Extend\Routes('api'))
         ->post('/i18n/translate', 'ani-nya-i18n.translate', \aniNya\I18n\Controller\TranslateController::class)
+        ->post('/i18n/ui-labels', 'ani-nya-i18n.ui-labels', \aniNya\I18n\Controller\UiLabelsController::class)
         ->post('/i18n/admin/clear-all', 'ani-nya-i18n.admin.clear-all', \aniNya\I18n\Controller\AdminController::class)
         ->post('/i18n/admin/clear-discussion', 'ani-nya-i18n.admin.clear-discussion', \aniNya\I18n\Controller\AdminController::class)
         ->post('/i18n/admin/fill-all', 'ani-nya-i18n.admin.fill-all', \aniNya\I18n\Controller\AdminController::class)

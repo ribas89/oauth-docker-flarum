@@ -120,9 +120,6 @@ class I18nTranslationResource extends AbstractDatabaseResource
                 ->requiredOnCreate()
                 ->in(['title', 'content']),
 
-            Schema\Str::make('source_lang')
-                ->maxLength(10),
-
             Schema\Str::make('target_lang')
                 ->requiredOnCreate()
                 ->maxLength(10),

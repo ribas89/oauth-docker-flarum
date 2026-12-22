@@ -3,7 +3,7 @@
 namespace aniNya\I18n\Models;
 
 use Flarum\Database\AbstractModel;
-use Illuminate\Support\Facades\DB;
+use aniNya\I18n\Service\LegacyTranslationEnvelope;
 
 class I18nTranslation extends AbstractModel
 {
@@ -15,7 +15,6 @@ class I18nTranslation extends AbstractModel
     protected $fillable = [
         'discussion_id',
         'field',
-        'source_lang',
         'target_lang',
         'source_text',
         'translated_text',
@@ -32,4 +31,22 @@ class I18nTranslation extends AbstractModel
     {
         return $this->belongsTo(\Flarum\Discussion\Discussion::class);
     }
+
+    /**
+     * Repair legacy AI JSON envelopes without using or storing source-language metadata.
+     */
+    public function normalizeLegacyTranslationPayload(): bool
+    {
+        $translation = LegacyTranslationEnvelope::extract((string) $this->translated_text);
+
+        if ($translation === null || $translation === trim((string) $this->translated_text)) {
+            return false;
+        }
+
+        $this->translated_text = $translation;
+        $this->save();
+
+        return true;
+    }
+
 }
