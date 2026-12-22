@@ -75,7 +75,13 @@ RUN curl -sSL https://getcomposer.org/installer | php -- \
 # Local Flarum
 # =====================================================
 
-COPY repos/flarum/ /opt/flarum/
+# COPY repos/flarum/ /opt/flarum/
+
+COPY repos/flarum-v2.0.0-rc.8-no-public-dir-php8.4.zip /tmp/flarum.zip
+
+RUN apk add --no-cache unzip \
+    && unzip -q /tmp/flarum.zip -d /opt/flarum \
+    && rm /tmp/flarum.zip
 
 # =====================================================
 # Restore standard Flarum public directory

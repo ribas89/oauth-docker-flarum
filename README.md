@@ -1,284 +1,210 @@
 <p align="center"><a href="https://github.com/crazy-max/docker-flarum" target="_blank"><img height="128" src="https://raw.githubusercontent.com/crazy-max/docker-flarum/master/.github/docker-flarum.jpg"></a></p>
 
-<p align="center">
-  <a href="https://hub.docker.com/r/crazymax/flarum/tags?page=1&ordering=last_updated"><img src="https://img.shields.io/github/v/tag/crazy-max/docker-flarum?label=version&style=flat-square" alt="Latest Version"></a>
-  <a href="https://github.com/crazy-max/docker-flarum/actions?workflow=build"><img src="https://img.shields.io/github/actions/workflow/status/crazy-max/docker-flarum/build.yml?branch=master&label=build&logo=github&style=flat-square" alt="Build Status"></a>
-  <a href="https://hub.docker.com/r/crazymax/flarum/"><img src="https://img.shields.io/docker/stars/crazymax/flarum.svg?style=flat-square&logo=docker" alt="Docker Stars"></a>
-  <a href="https://hub.docker.com/r/crazymax/flarum/"><img src="https://img.shields.io/docker/pulls/crazymax/flarum.svg?style=flat-square&logo=docker" alt="Docker Pulls"></a>
-  <br /><a href="https://github.com/sponsors/crazy-max"><img src="https://img.shields.io/badge/sponsor-crazy--max-181717.svg?logo=github&style=flat-square" alt="Become a sponsor"></a>
-  <a href="https://www.paypal.me/crazyws"><img src="https://img.shields.io/badge/donate-paypal-00457c.svg?logo=paypal&style=flat-square" alt="Donate Paypal"></a>
-</p>
+## What is different with this fork?
+
+This fork focuses on simplifying Flarum deployment and customization, with locally bundled extensions, an integrated scheduler, external authentication and automatic multilingual content translation.
+
+### Local Flarum and extensions
+
+Flarum and its extensions are bundled directly within the repository.
+
+* Automatic discovery and installation of local extensions.
+* Support for custom, modified and development versions of extensions.
+* No requirement to publish custom extensions to Packagist.
+* Flexible dependency resolution between bundled extensions.
+* Improved Docker build and initialization process.
+
+Extensions can be modified directly in the repository and deployed by rebuilding the Docker image.
+
+External dependencies may still require access to Packagist during the build.
+
+### Integrated cron scheduler
+
+The Flarum scheduler runs directly inside the main Docker container by default, eliminating the need for a dedicated cron container.
+
+The scheduler can be configured through the following environment variables:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CRON_ENABLED` | `1` | Enable or disable the scheduler |
+| `CRON_SCHEDULE` | `* * * * *` | Scheduler execution frequency |
+
+### OAuth and single sign-on
+
+Includes the following authentication extensions:
+
+* FoF OAuth.
+* Generic OAuth.
+* Third-party login only.
+
+The Generic OAuth extension has been modified to automatically synchronize user nicknames and avatars with the external identity provider on every successful login.
+
+This is particularly useful for Authentik and Steam-based authentication.
+
+### Webhooks
+
+Includes FoF Webhooks for integration with external services and applications.
+
+### Automatic translation
+
+Includes a heavily modified version of the [Ani-Nya i18n](https://github.com/u0-ani-nya) extension.
+
+* Automatically translates discussions and posts into the visitor's selected language.
+* Supports multiple translation providers, including self-hosted OpenAI-compatible APIs and LibreTranslate.
+* Automatically falls back to LibreTranslate when OpenAI encounters temporary failures or rate limits.
+* Caches translations in the database to reduce API usage.
+* Allows administrators to pre-translate forum content.
+
+### Language packs
+
+The following languages are included:
+
+* English.
+* Brazilian Portuguese.
+* Spanish.
+
+Additional language packs can be added through the local extension system.
+
+
+### compose.yml
+
+```yaml
+services:
+  db:
+    image: mariadb:10.11
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      TZ: ${TZ}
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+      MARIADB_DATABASE: ${DB_NAME}
+      MARIADB_USER: ${DB_USER}
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - ./db:/var/lib/mysql
+
+  flarum:
+    image: ghcr.io/ribas89/oauth-docker-flarum:latest
+    restart: unless-stopped
+    depends_on:
+      - db
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - .env
+    environment:
+      DB_HOST: db
+    volumes:
+      - ./data:/data
+```
+
+### .env
+
+```dotenv
+# General
+TZ=UTC
+PUID=1000
+PGID=1000
+
+# Database
+DB_NAME=flarum
+DB_USER=flarum
+DB_PASSWORD=change_me
+DB_PORT=3306
+DB_PREFIX=flarum_
+
+# Flarum
+FLARUM_BASE_URL=http://localhost:8000
+FLARUM_FORUM_TITLE=Flarum
+FLARUM_DEBUG=false
+FLARUM_ANNOUNCEMENTS_DISABLED=false
+
+# PHP
+MEMORY_LIMIT=256M
+UPLOAD_MAX_SIZE=16M
+OPCACHE_MEM_SIZE=128
+
+# Integrated scheduler
+CRON_ENABLED=1
+CRON_SCHEDULE="* * * * *"
+```
 
 ## About
 
-Docker image for [Flarum](https://flarum.org/), the next-generation forum
-software that makes online discussion fun.
+Docker image for [Flarum](https://flarum.org/), the next-generation forum software that makes online discussion fun.
 
-> [!TIP] 
-> Want to be notified of new releases? Check out 🔔 [Diun (Docker Image Update Notifier)](https://github.com/crazy-max/diun)
-> project!
+Based on the original [crazy-max/docker-flarum](https://github.com/crazy-max/docker-flarum) project.
 
-___
+## Build
 
-* [Features](#features)
-* [Build locally](#build-locally)
-* [Image](#image)
-* [Environment variables](#environment-variables)
-  * [General](#general)
-  * [Flarum](#flarum)
-  * [Sidecar cron](#sidecar-cron)
-  * [Database](#database)
-* [Volumes](#volumes)
-* [Ports](#ports)
-* [Usage](#usage)
-  * [Docker Compose](#docker-compose)
-  * [Command line](#command-line)
-* [Upgrade](#upgrade)
-* [Notes](#notes)
-  * [First launch](#first-launch)
-  * [Scheduler](#scheduler)
-  * [Manage extensions](#manage-extensions)
-  * [Sending mails with SMTP](#sending-mails-with-smtp)
-* [Contributing](#contributing)
-* [License](#license)
-
-## Features
-
-* Run as non-root user
-* Multi-platform image
-* Cron tasks to run the Flarum scheduler as a "sidecar" container
-* [s6-overlay](https://github.com/just-containers/s6-overlay/) as process supervisor
-* [msmtpd SMTP relay](https://github.com/crazy-max/docker-msmtpd) image to send emails
-* [Traefik](https://github.com/containous/traefik-library-image) as reverse proxy and creation/renewal of Let's Encrypt certificates (see [this template](examples/traefik))
-
-## Build locally
-
-```shell
-git clone https://github.com/crazy-max/docker-flarum.git
-cd docker-flarum
-
-# Build image and output to docker (default)
-docker buildx bake
-
-# Build multi-platform image
-docker buildx bake image-all
-```
-
-## Image
-
-| Registry                                                                                          | Image                      |
-|---------------------------------------------------------------------------------------------------|----------------------------|
-| [Docker Hub](https://hub.docker.com/r/crazymax/flarum/)                                           | `crazymax/flarum`          |
-| [GitHub Container Registry](https://github.com/users/crazy-max/packages/container/package/flarum) | `ghcr.io/crazy-max/flarum` |
-
-Following platforms for this image are available:
-
-```
-$ docker buildx imagetools inspect crazymax/flarum --format "{{json .Manifest}}" | \
-  jq -r '.manifests[] | select(.platform.os != null and .platform.os != "unknown") | .platform | "\(.os)/\(.architecture)\(if .variant then "/" + .variant else "" end)"'
-
-linux/amd64
-linux/arm/v6
-linux/arm/v7
-linux/arm64
-```
-
-## Environment variables
-
-### General
-
-* `TZ`: The timezone assigned to the container (default `UTC`)
-* `PUID`: Flarum user id (default `1000`)
-* `PGID`: Flarum group id (default `1000`)
-* `MEMORY_LIMIT`: PHP memory limit (default `256M`)
-* `UPLOAD_MAX_SIZE`: Upload max size (default `16M`)
-* `NGINX_WORKER_PROCESSES`: Number of Nginx worker processes (default `auto`)
-* `CLEAR_ENV`: Clear environment in FPM workers (default `yes`)
-* `OPCACHE_MEM_SIZE`: PHP OpCache memory consumption (default `128`)
-* `LISTEN_IPV6`: Enable IPv6 for Nginx (default `true`)
-* `REAL_IP_FROM`: Trusted addresses that are known to send correct replacement addresses (default `0.0.0.0/32`)
-* `REAL_IP_HEADER`: Request header field whose value will be used to replace the client address (default `X-Forwarded-For`)
-* `LOG_IP_VAR`: Use another variable to retrieve the remote IP address for access [log_format](http://nginx.org/en/docs/http/ngx_http_log_module.html#log_format) on Nginx. (default `remote_addr`)
-
-### Flarum
-
-* `FLARUM_DEBUG`: Enables or disables debug mode, used to troubleshoot issues (default `false`)
-* `FLARUM_BASE_URL`: The URL to your Flarum installation **required**
-* `FLARUM_FORUM_TITLE`: Flarum forum title, only used during first installation (default `Flarum Dockerized`)
-* `FLARUM_API_PATH`: Flarum api path (default `api`)
-* `FLARUM_ADMIN_PATH`: Flarum admin path (default `admin`)
-* `FLARUM_POWEREDBY_HEADER`: Set Flarum's `X-Powered-By` header (default `true`)
-* `FLARUM_REFERRER_POLICY`: Referrer policy (default `same-origin`)
-* `FLARUM_COOKIE_SAMESITE`: Set `SameSite` attribute of `Set-Cookie` (default `lax`)
-* `FLARUM_ANNOUNCEMENTS_DISABLED`: Disable Flarum announcements on the admin dashboard (default `false`)
-
-### Sidecar cron
-
-The following environment variables are only used if you run the container as
-["sidecar" cron mode](#scheduler):
-
-* `SIDECAR_CRON`: Set to `1` to enable sidecar cron mode (default `0`)
-* `CRON_SCHEDULE`: Periodically execute Flarum scheduler (default `* * * * *`)
-
-### Database
-
-* `DB_HOST`: MySQL database hostname / IP address **required**
-* `DB_PORT`: MySQL database port (default `3306`)
-* `DB_NAME`: MySQL database name (default `flarum`)
-* `DB_USER`: MySQL user (default `flarum`)
-* `DB_PASSWORD`: MySQL password
-* `DB_PREFIX`: MySQL database prefix (default `flarum_`)
-* `DB_NOPREFIX`: Enforce no prefix for the MySQL database (default `false`)
-* `DB_TIMEOUT`: Time in seconds after which we stop trying to reach the MySQL server (useful for clusters, default `60`)
-
-> [!NOTE]
-> `DB_USER_FILE` and `DB_PASSWORD_FILE` can be used to fill in the value from a
-> file, especially for Docker's secrets feature.
-
-## Volumes
-
-* `/data`: Contains assets, extensions and storage
-
-> [!WARNING]
-> Note that the volume should be owned by the user/group with the specified
-> `PUID` and `PGID`. If you don't give the volume correct permissions, the
-> container may not start.
-
-## Ports
-
-* `8000`: HTTP port
-
-## Usage
-
-### Docker Compose
-
-Docker compose is the recommended way to run this image. You can use the following
-[docker compose template](examples/compose/compose.yml), then run the container:
+Build the Docker image locally:
 
 ```bash
-docker compose up -d
-docker compose logs -f
+docker build -t flarum:local .
 ```
 
-### Command line
-
-You can also use the following minimal command:
+Alternatively, build and start the container using Docker Compose:
 
 ```bash
-docker run -d -p 8000:8000 --name flarum \
-  -v $(pwd)/data:/data \
-  -e "DB_HOST=db" \
-  -e "FLARUM_BASE_URL=http://127.0.0.1:8000" \
-  crazymax/flarum:latest
+docker compose up -d --build
 ```
 
-> [!WARNING]
-> `db` must be a running MySQL instance
+## Repository structure
 
-## Upgrade
+```text
+repos/
+├── flarum/
+└── extensions/
+    └── <vendor>/
+        └── <package>/
+```
 
-You can upgrade Flarum automatically through the UI, it works well. But I
-recommend to recreate the container whenever I push an update:
+* `repos/flarum/` contains the bundled Flarum installation.
+* `repos/extensions/` contains locally maintained extensions.
+
+## Adding or modifying extensions
+
+Place the extracted extension source code under:
+
+```text
+repos/extensions/<vendor>/<package>/
+```
+
+Each extension must contain a valid `composer.json` file.
+
+Rebuild the Docker image:
 
 ```bash
-docker compose pull
-docker compose up -d
+docker compose up -d --build
 ```
 
-## Notes
+Local extensions are automatically discovered and installed during the build process.
 
-### First launch
+## Persistent data
 
-On first launch, an initial administrator user will be created:
+The `/data` volume contains persistent application data, including assets, storage and additional extension configuration.
 
-| Login    | Password |
-|----------|----------|
-| `flarum` | `flarum` |
+The database must be persisted separately.
 
-### Scheduler
+## Configuration
 
-Flarum scheduled tasks can be run with a "sidecar" container like in the
-[compose file](examples/compose/compose.yml). The sidecar uses the same image,
-database environment, and `/data` volume as the main `flarum` service, but only
-runs cron:
+Most configuration options remain compatible with the original Docker project.
 
-```bash
-docker run -d --name flarum_cron \
-  -v $(pwd)/data:/data \
-  -e "DB_HOST=db" \
-  -e "DB_NAME=flarum" \
-  -e "DB_USER=flarum" \
-  -e "DB_PASSWORD=flarum" \
-  -e "FLARUM_BASE_URL=http://127.0.0.1:8000" \
-  -e "SIDECAR_CRON=1" \
-  crazymax/flarum:latest
-```
+Refer to the [upstream documentation](https://github.com/crazy-max/docker-flarum) for environment variables, Docker Compose examples, reverse proxy configuration and deployment instructions.
 
-Run only one cron sidecar per Flarum installation. The default
-`CRON_SCHEDULE` runs `php flarum schedule:run` every minute.
+## Credits
 
-### Manage extensions
-
-This image does not persist `/opt/flarum/composer.json`, `composer.lock`, or
-`vendor`. Instead, additional direct Composer requirements are persisted in
-`/data/extensions/list` and reinstalled when the container starts.
-
-Extensions installed or removed through Flarum's Extension Manager are
-synchronized to `/data/extensions/list` automatically. You can also manage
-[Flarum extensions](https://docs.flarum.org/extensions/) from the command line
-using the helper script included with this image:
-
-```shell
-docker compose exec flarum extension require <package> [<package> ...]
-```
-
-If no version constraint is provided, the helper requires `<package>:*`, which
-matches Flarum's recommendation for extensions that should track the latest
-version compatible with the installed Flarum core.
-
-To remove one or more extensions:
-
-```shell
-docker compose exec flarum extension remove <package> [<package> ...]
-```
-
-If you run Composer manually with scripts disabled, synchronize the persisted
-extension list afterwards:
-
-```shell
-docker compose exec flarum extension sync
-```
-
-To list all extensions:
-
-```shell
-docker compose exec flarum extension list
-```
-
-Example with [`fof/upload`](https://extiverse.com/extension/fof/upload) extension:
-
-```shell
-$ docker compose exec flarum extension require fof/upload
-$ docker compose exec flarum extension list
-fof/upload:*
-```
-
-### Sending mails with SMTP
-
-You can use our SMTP relay `msmtpd` service published on port `2500` and
-declared in our [`compose.yml`](examples/compose/compose.yml):
-
-![](.github/smtp-settings.png)
-
-## Contributing
-
-Want to contribute? Awesome! The most basic way to show your support is to star
-the project, or to raise issues. You can also support this project by [**becoming a sponsor on GitHub**](https://github.com/sponsors/crazy-max)
-or by making a [PayPal donation](https://www.paypal.me/crazyws) to ensure this
-journey continues indefinitely!
-
-Thanks again for your support, it is much appreciated! :pray:
+* [CrazyMax](https://github.com/crazy-max)
+* [Flarum](https://github.com/flarum)
+* [FriendsOfFlarum](https://github.com/FriendsOfFlarum)
+* [Flarum Language Packs](https://github.com/flarum-lang)
+* [Luzzardik](https://github.com/luzzardik)
+* [Ani-Nya](https://github.com/u0-ani-nya)
 
 ## License
 
-MIT. See `LICENSE` for more details.
+The original Docker project is licensed under the MIT License.
+
+Bundled extensions and their modifications remain subject to their respective licenses.
