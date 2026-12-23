@@ -7,6 +7,7 @@ use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use aniNya\I18n\Service\ContentProtector;
 use aniNya\I18n\Service\TranslationService;
+use aniNya\I18n\Service\SourceLanguage;
 use aniNya\I18n\Models\I18nTranslation;
 use Flarum\Discussion\Discussion;
 use Flarum\Settings\SettingsRepositoryInterface;
@@ -173,7 +174,8 @@ class TranslateController implements RequestHandlerInterface
                 $cached->normalizeLegacyTranslationPayload();
 
                 if ($cached->field === 'title') {
-                    if (!$shouldProcessTitle || $cached->source_text !== (string) $discussion->title) {
+                    if (!$shouldProcessTitle || $cached->source_text !== (string) $discussion->title
+                        || SourceLanguage::matches((string) $discussion->title, $targetLang)) {
                         continue;
                     }
 
@@ -202,7 +204,7 @@ class TranslateController implements RequestHandlerInterface
                 // source_text stores the exact original formatted content. This
                 // also invalidates rows written by older builds that stored
                 // provider placeholder tokens instead.
-                if ($cached->source_text !== $rawContent) {
+                if ($cached->source_text !== $rawContent || SourceLanguage::matches($rawContent, $targetLang)) {
                     continue;
                 }
 

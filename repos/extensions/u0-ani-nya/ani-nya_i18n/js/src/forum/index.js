@@ -10,6 +10,7 @@ const retryAfter = Object.create(null);
 const translationCache = Object.create(null);
 const translatedAt = Object.create(null);
 const commentPostIdsByDiscussion = Object.create(null);
+const completeCommentLists = Object.create(null);
 const translatingPostLocales = Object.create(null);
 const uiLabelCache = Object.create(null);
 const uiLabelPending = Object.create(null);
@@ -42,6 +43,24 @@ function targetLanguage() {
     || 'en';
 
   return String(locale).trim() || 'en';
+}
+
+// This mirrors the server's locale comparison; don't collapse Chinese scripts.
+function comparisonCode(locale) {
+  const code = String(locale || '').trim().toLowerCase().replace(/_/g, '-');
+  if (/^zh-(?:hans|cn|sg)(?:-|$)/.test(code)) return 'zh-hans';
+  if (/^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(code)) return 'zh-hant';
+  return code.split('-')[0];
+}
+
+function sameLanguage(model, locale) {
+  const source = model?.attribute?.('i18nSourceLanguage');
+  return typeof source === 'string' && source !== '' && source !== 'auto'
+    && comparisonCode(source) === comparisonCode(locale);
+}
+
+function sameLanguagePost(postId, locale) {
+  return postId != null && sameLanguage(app.store.getById('posts', String(postId)), locale);
 }
 
 function apiEndpoint(path) {
@@ -228,7 +247,7 @@ function applyDiscussionHero(discussion, locale = targetLanguage()) {
     hero.dataset.i18nOriginal = discussion.data?.attributes?.title || hero.textContent;
   }
 
-  const translated = translationsFor(discussion.id(), locale).title?.translated_text;
+  const translated = sameLanguage(discussion, locale) ? null : translationsFor(discussion.id(), locale).title?.translated_text;
   const nextText = translated || hero.dataset.i18nOriginal;
 
   // Avoid replacing the text node on every Mithril redraw.
@@ -242,25 +261,29 @@ function doTranslate(discussion, titleOnly = false, afterTitle = false) {
   const locale = targetLanguage();
   loadUiLabels(locale);
 
+  // The list only needs the title. A discussion's title request also supplies
+  // the ordered comment IDs, so retain it when the full post list is needed.
+  if (titleOnly && !afterTitle && sameLanguage(discussion, locale)) return Promise.resolve();
+
   // Translate the title separately, then request posts one at a time. This keeps
   // slow local model calls out of long PHP/FastCGI requests.
   if (!titleOnly && !afterTitle) {
     const activeKey = `${discussionId}:${locale}`;
     activeDiscussionTranslations.add(activeKey);
 
-    // The title request runs first and can itself take several minutes. Use the
-    // first already-loaded comment as a visible discussion-level indicator until
-    // the server returns the complete ordered comment ID list.
-    if (!commentPostIdsByDiscussion[discussionId]?.length) {
-      commentPostIdsByDiscussion[discussionId] = loadedCommentPostIds(discussion);
+    // If every comment is loaded and already in the target language, no
+    // post request or spinner is necessary. Do not infer the source language
+    // from the author's account locale or from a different post.
+    const loadedIds = loadedCommentPostIds(discussion);
+    const commentCount = Number(discussion.commentCount?.());
+    if (sameLanguage(discussion, locale) && Number.isFinite(commentCount)
+        && loadedIds.length === commentCount
+        && loadedIds.every((id) => sameLanguagePost(id, locale))) {
+      activeDiscussionTranslations.delete(activeKey);
+      return Promise.resolve();
     }
-    const firstPostId = commentPostIdsByDiscussion[discussionId]?.[0];
-    if (firstPostId) setPostTranslating(firstPostId, locale);
 
-    return doTranslate(discussion, true)
-      .finally(() => {
-        if (firstPostId) clearPostTranslating(firstPostId, locale);
-      })
+    return doTranslate(discussion, true, true)
       .then(() => doTranslate(discussion, false, true))
       .finally(() => activeDiscussionTranslations.delete(activeKey));
   }
@@ -278,6 +301,13 @@ function doTranslate(discussion, titleOnly = false, afterTitle = false) {
   fetched[key] = true;
 
   const requestChunk = async (postOffset) => {
+    // Advance locally over known same-language posts. Offsets still refer to
+    // the complete server-ordered list, so mixed-language threads work.
+    if (!titleOnly && completeCommentLists[discussionId]) {
+      const ids = commentPostIdsByDiscussion[discussionId];
+      while (postOffset < ids.length && sameLanguagePost(ids[postOffset], locale)) postOffset += 1;
+      if (postOffset >= ids.length) return;
+    }
     const postId = titleOnly
       ? null
       : commentPostIdsByDiscussion[discussionId]?.[postOffset];
@@ -300,7 +330,7 @@ function doTranslate(discussion, titleOnly = false, afterTitle = false) {
           },
         },
       }, () => {
-        if (postId) setPostTranslating(postId, locale);
+        if (postId && !sameLanguagePost(postId, locale)) setPostTranslating(postId, locale);
       });
     } finally {
       if (postId) clearPostTranslating(postId, locale);
@@ -314,6 +344,7 @@ function doTranslate(discussion, titleOnly = false, afterTitle = false) {
     if (titleOnly) {
       if (Array.isArray(attrs.comment_post_ids)) {
         commentPostIdsByDiscussion[discussionId] = attrs.comment_post_ids.map(String);
+        completeCommentLists[discussionId] = true;
       } else if (!commentPostIdsByDiscussion[discussionId]) {
         // Compatibility fallback for an older server response: use comment posts
         // already loaded in Flarum's discussion store.
@@ -417,7 +448,8 @@ function translateIndexTitles(root = document) {
 
     if (!title.dataset.i18nOriginal) title.dataset.i18nOriginal = title.textContent;
 
-    const translation = translationsFor(discussionId, locale).title;
+    const discussion = app.store.getById('discussions', discussionId);
+    const translation = sameLanguage(discussion, locale) ? null : translationsFor(discussionId, locale).title;
     const translated = translation?.translated_text;
     const original = translation?.source_text || title.dataset.i18nOriginal;
     const nextTitle = translated || title.dataset.i18nOriginal;
@@ -562,6 +594,7 @@ app.initializers.add('ani-nya-i18n', () => {
 
     const postId = String(post.id());
     const locale = targetLanguage();
+    if (sameLanguage(post, locale)) return;
     const translatingLocale = translatingPostLocales[postId];
 
     if (translatingLocale === locale) {
@@ -607,6 +640,7 @@ app.initializers.add('ani-nya-i18n', () => {
     const discussionId = post.discussion()?.id() || currentDiscussionId;
     if (!discussionId) return;
 
+    if (sameLanguage(post, targetLanguage())) return;
     const translation = translationsFor(discussionId)['post_' + postId];
     if (!translation?.translated_text) return;
 

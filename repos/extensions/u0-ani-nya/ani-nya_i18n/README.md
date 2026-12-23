@@ -45,7 +45,7 @@ Libre is not tested due to is costs expensive.
 
 ## Requirements
 
-- PHP 8.3+
+- PHP 8.3+ with `mbstring` (required by local language detection)
 - Flarum 2.0.0-beta+
 
 ## Installation
@@ -55,6 +55,22 @@ composer require u0-ani-nya/ani-nya_i18n
 ```
 
 Then enable the extension in the Flarum admin dashboard.
+
+For an existing installation updated by copying files manually, install the new
+local detector from the Flarum root and clear the frontend asset cache:
+
+```bash
+composer require patrickschur/language-detection:^5.3
+php flarum cache:clear
+```
+
+The detector runs locally. Posts confidently identified as already in the
+viewer’s language are not sent to a translation engine. Loaded posts with a
+known matching language are skipped by the frontend as well. Short, ambiguous,
+or undetected content retains the normal translation path rather than risking
+silently suppressing a needed translation. Regional locales such as `en-US`
+and `pt-BR` match their base languages; explicit Chinese script variants remain
+separate. No database migration or provider configuration change is needed.
 
 ## Configuration
 

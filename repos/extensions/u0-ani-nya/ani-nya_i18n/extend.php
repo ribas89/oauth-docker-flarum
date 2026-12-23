@@ -69,6 +69,21 @@ return [
 
     new Extend\ApiResource(\aniNya\I18n\Api\Resource\I18nTranslationResource::class),
 
+    // Identify the original language as part of the normal Flarum payload.
+    // The browser can skip known same-language posts without a translation POST.
+    (new Extend\ApiResource(\Flarum\Api\Resource\PostResource::class))
+        ->fields(fn () => [
+            \Flarum\Api\Schema\Str::make('i18nSourceLanguage')
+                ->visible(fn ($post) => $post instanceof \Flarum\Post\CommentPost)
+                ->get(fn ($post, $context) => \aniNya\I18n\Service\SourceLanguage::detectPost($post, $context->request)),
+        ]),
+
+    (new Extend\ApiResource(\Flarum\Api\Resource\DiscussionResource::class))
+        ->fields(fn () => [
+            \Flarum\Api\Schema\Str::make('i18nSourceLanguage')
+                ->get(fn ($discussion) => \aniNya\I18n\Service\SourceLanguage::detect((string) $discussion->title) ?? ''),
+        ]),
+
     (new Extend\Model(\Flarum\Discussion\Discussion::class))
         ->relationship('i18nTranslations', function ($modelClass) {
             return $modelClass->hasMany(I18nTranslation::class);

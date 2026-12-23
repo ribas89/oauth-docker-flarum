@@ -242,3 +242,14 @@ Validation: all PHP files pass `php -l`; forum source and production bundle pass
 - LibreTranslate sends a JSON string for one fragment and an array for multiple fragments, accepting the matching `translatedText` response. No alternatives are requested or consumed.
 - Existing database schema, cached labels, first-visit behaviour, marker reconstruction and provider timeouts are unchanged.
 - Validated PHP syntax and mocked HTTP requests for all engines, single/batch LibreTranslate responses, batch split recovery and HTTP 429 fallback. No live provider requests were made.
+
+## Same-language translation bypass (2026-12-23)
+
+- Added local n-gram language detection via `patrickschur/language-detection:^5.3`, independent of the configured translation provider.
+- Normal Flarum post/discussion API payloads include transient `i18nSourceLanguage` metadata, not a database column. The frontend skips matching loaded posts and suppresses their pending/completed translation indicators. It keeps server post offsets for mixed-language discussions and falls back to normal requests when source language is unknown. A title-only lookup may still be necessary for short/ambiguous titles or to obtain the complete post list.
+- The translation service checks matching languages before reading cached translations or constructing a provider; raw text and admin generation use the same guard. The controller filters existing matching-language cached translations, including cache-only responses. Original post HTML is retained.
+- Region codes are normalized, except explicit Chinese script distinctions. Short or ambiguous text is not confidently identified and follows the existing translation path. The detector's score/margin thresholds are conservative heuristics, not calibrated confidence scores.
+- Replaced the shipped forum bundle with a source-equivalent unminified Flarum registry wrapper (webpack dependencies were unavailable offline), and removed its obsolete source map. A normal `npm run build` in `js/` can regenerate webpack output.
+- Deployment: install the added Composer dependency and clear Flarum's cache. No database migration needed.
+
+Validation: all PHP files lint successfully; JS source and bundle pass syntax checks; standalone PHP provider-call control-flow tests with mocked detector scores and simulated Flarum frontend tests pass, including mixed-language offsets, locale aliases, and ambiguous text fallback. The real Composer detector and production Flarum installation could not be exercised here (network/dependency and PHP mbstring unavailable), so real detection accuracy and deployment integration still require verification.

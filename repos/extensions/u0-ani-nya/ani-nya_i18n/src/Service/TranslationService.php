@@ -30,7 +30,7 @@ class TranslationService
         string $text,
         string $targetLang
     ): ?I18nTranslation {
-        if (trim($text) === '') {
+        if (trim($text) === '' || SourceLanguage::matches($text, $targetLang)) {
             return null;
         }
 
@@ -50,9 +50,6 @@ class TranslationService
 
         $this->lastUsedEngine = null;
         $translated = $this->translateText($text, $targetLang);
-        $usedEngine = $this->lastUsedEngine ?? $this->getEngine();
-
-
         if ($translated === null) {
             if ($existing) {
                 $existing->delete();
@@ -61,6 +58,7 @@ class TranslationService
             return null;
         }
 
+        $usedEngine = $this->lastUsedEngine ?? $this->getEngine();
         $attributes = [
             'discussion_id'   => $discussionId,
             'field'           => $field,
@@ -90,7 +88,8 @@ class TranslationService
         string $targetLang,
         string $sourceLang = 'auto'
     ): ?string {
-        if (trim($text) === '') {
+        if (trim($text) === ''
+            || ($sourceLang === 'auto' ? SourceLanguage::matches($text, $targetLang) : SourceLanguage::same($sourceLang, $targetLang))) {
             return null;
         }
 
@@ -139,7 +138,7 @@ class TranslationService
 
         // Returning the original text is a legitimate no-op (for example,
         // content already written in the target language), not an API success.
-        if ($translated === trim($text)) {
+        if (trim($translated) === trim($text)) {
             return null;
         }
 
